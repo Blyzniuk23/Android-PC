@@ -100,7 +100,7 @@ public partial class Shell {
                 string[] mode=["auto","host","software"];
                 Pick(L("Графика","Graphics"),[L("Авто","Auto"),"GPU",L("Программная","Software")],Array.IndexOf(mode,O.Gpu),i=>O.Gpu=mode[i]);
                 Switch(L("Быстрая загрузка","Quick boot"),O.QuickBoot,x=>{O.QuickBoot=x;if(x)O.Microphone=false;},L("Восстановление снимка. Отключает микрофон.","Resume a snapshot. Disables the microphone."));
-                Note(engine.Ready?L("Android SDK и scrcpy установлены.","Android SDK and scrcpy are installed."):L("Нужны Emulator, platform-tools, Android TV 34 x86 и scrcpy. См. README.","Install Emulator, platform-tools, Android TV 34 x86 and scrcpy. See README."));
+                Note(engine.Ready?L("Компоненты установлены","Components installed"):L("Нужны Emulator, platform-tools, Android TV 34 x86 и scrcpy. См. README.","Install Emulator, platform-tools, Android TV 34 x86 and scrcpy. See README."));
                 Field(L("Локальные файлы","Local data"),Btn(L("Открыть","Open"),()=>Open(Engine.Data)));
                 Field(L("Настройки лаунчера","Launcher settings"),Btn(L("Сбросить","Reset"),()=>{engine.Config=new Options{English=O.English};Save();}));
                 break;
