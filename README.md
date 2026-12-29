@@ -24,6 +24,10 @@ To open TV directly, use `& ".\Android PC.exe" --start`. To rebuild after editin
 
 ## Using the TV
 
+**Display & audio → Resolution** defaults to the primary Windows display's pixel dimensions. Choose **Custom**, enter the width and height in pixels, then press **Apply** or Enter. **Frame rate → Unlimited** omits the scrcpy capture limit. You can also choose a preset or enter a custom FPS target. Stop and start TV to apply changes.
+
+Android PC requests the monitor refresh rate for an uncapped session. On wide screens it can rotate the virtual display to avoid the Android TV interface's default width restriction. If Android returns a different size, the launcher shows the actual size. Available modes depend on the emulator, graphics hardware and video encoder. Refresh rate is not a guarantee of game or stream FPS.
+
 | Action | Input |
 | --- | --- |
 | Show launcher / return to TV | Ctrl + M while one of the two windows is active |

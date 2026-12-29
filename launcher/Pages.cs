@@ -39,7 +39,7 @@ public partial class Shell {
         btn.ToolTip=title;System.Windows.Automation.AutomationProperties.SetName(btn,title);
         Field(title,btn,detail);
     }
-    void Pick(string title,string[] items,int current,Action<int> change){
+    void Pick(string title,string[] items,int current,Action<int> change,string? details=null){
         var b=new Button{Width=208,Height=39,HorizontalContentAlignment=HorizontalAlignment.Stretch};
         var content=new DockPanel();
         var arrow=new System.Windows.Shapes.Path{Data=Geometry.Parse("M0,0 L5,5 10,0"),Stroke=B(Lime),StrokeThickness=2,VerticalAlignment=VerticalAlignment.Center};
@@ -54,7 +54,7 @@ public partial class Shell {
         }
         pop.Child=group;b.Click+=(_,_)=>{pop.IsOpen=true;group.Children[current].Focus();};
         group.PreviewKeyDown+=(_,e)=>{if(e.Key==Key.Escape){pop.IsOpen=false;b.Focus();}};
-        Field(title,b);
+        Field(title,b,details);
     }
     void Draw(){
         StopSearch();Page.Children.Clear();Nav.Children.Clear();
@@ -74,8 +74,7 @@ public partial class Shell {
         switch(page){
             case 0:
                 Section(L("Изображение","Display"));
-                Pick(L("Разрешение","Resolution"),["1280 × 720","1920 × 1080"],O.Screen,x=>O.Screen=x);
-                Pick(L("Частота кадров","Frame rate"),["30 FPS","60 FPS"],O.Fps==30?0:1,x=>O.Fps=x==0?30:60);
+                DisplayFields();
                 Switch(L("На весь экран","Full screen"),O.Fullscreen,x=>O.Fullscreen=x,L("F11 переключает режим в окне ТВ","Press F11 in the TV window to toggle"));
                 Section(L("Аудио","Audio"));
                 Switch(L("Звук ТВ","TV audio"),O.Sound,x=>O.Sound=x);

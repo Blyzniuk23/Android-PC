@@ -3,14 +3,20 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace AndroidPC;
 
 public sealed class Options {
-    public int Screen { get; set; }
+    public int Screen { get; set; } = 2;
+    public int Width { get; set; } = 1920;
+    public int Height { get; set; } = 1080;
     public int Memory { get; set; } = 3072;
     public int Cores { get; set; } = 4;
-    public int Fps { get; set; } = 60;
+    public int Fps { get; set; }
+    public int CustomFps { get; set; } = 120;
+    public bool ManualFps { get; set; }
+    public int DisplayVersion { get; set; } = 1;
     public string Gpu { get; set; } = "auto";
     public bool Fullscreen { get; set; }
     public bool Sound { get; set; } = true;
@@ -40,6 +46,8 @@ public sealed class Engine {
     public bool Visible => Display is { HasExited:false };
     public bool OwnsDevice { get; private set; }
     public bool Booted { get; private set; }
+    public string? ActualSize { get; private set; }
+    VideoMode screen;
     static readonly object LogLock = new();
     public Engine(){
         Directory.CreateDirectory(Data);
@@ -54,8 +62,19 @@ public sealed class Engine {
         Mirror=Read("SCRCPY_PATH",Path.Combine(Root,"tools","scrcpy","scrcpy.exe"));
         if(!int.TryParse(Read("ANDROID_PC_PORT","5582"),out port)||port<5554||port>5682||port%2!=0)port=5582;
         Serial="emulator-"+port;
-        if(File.Exists(Settings))try{Config=JsonSerializer.Deserialize<Options>(File.ReadAllText(Settings))??new();}catch(JsonException){}
-        if(Config.Cores is not (2 or 4 or 6) || Config.Memory is not (2048 or 3072 or 4096) || Config.Gpu is not ("auto" or "host" or "software") || Config.Fps is not (30 or 60) || Config.Screen is not (0 or 1))Config=new();
+        if(File.Exists(Settings))try{
+            var json=File.ReadAllText(Settings);
+            Config=JsonSerializer.Deserialize<Options>(json)??new();
+            using var old=JsonDocument.Parse(json);
+            if(old.RootElement.ValueKind==JsonValueKind.Object&&!old.RootElement.TryGetProperty("DisplayVersion",out _)){
+                Config.Screen=2;
+                Config.Fps=0;
+            }
+        }catch(JsonException){}
+        if(Config.Cores is not (2 or 4 or 6) || Config.Memory is not (2048 or 3072 or 4096) || Config.Gpu is not ("auto" or "host" or "software"))Config=new();
+        if(Config.Fps<0)Config.Fps=0;
+        if(Config.CustomFps<=0)Config.CustomFps=120;
+        if(Config.Screen is <0 or >3 || Config.Width<1 || Config.Height<1)Config.Screen=2;
     }
     public void Save(){
         File.WriteAllText(Settings+".new",JsonSerializer.Serialize(Config,new JsonSerializerOptions{WriteIndented=true}));
@@ -101,13 +120,48 @@ public sealed class Engine {
         var lines=File.ReadAllLines(file).ToList();
         void Set(string key,string v){lines.RemoveAll(l=>l.Split('=')[0].Trim()==key);lines.Add($"{key} = {v}");}
         var o=Config;
-        string w=o.Screen==0?"1280":"1920",h=o.Screen==0?"720":"1080";
-        Set("hw.lcd.width",w);Set("hw.lcd.height",h);Set("hw.lcd.density",o.Screen==0?"213":"320");
+        screen=VideoMode.Resolve(o);
+        ActualSize=null;
+        string w=screen.Width.ToString(),h=screen.Height.ToString();
+        Set("hw.lcd.width",w);Set("hw.lcd.height",h);
+        Set("hw.lcd.density",screen.Density.ToString());
+        Set("hw.lcd.vsync",screen.Hz.ToString());
         Set("skin.name",w+"x"+h);Set("skin.path",w+"x"+h);
         Set("hw.cpu.ncore",o.Cores.ToString());Set("hw.ramSize",o.Memory.ToString());Set("hw.gpu.mode",o.Gpu);
         Set("hw.keyboard","yes");Set("hw.audioInput",o.Microphone?"yes":"no");Set("hw.audioOutput",o.Sound?"yes":"no");
         File.WriteAllLines(file+".new",lines);
         File.Replace(file+".new",file,file+".bak");
+    }
+    async Task ApplyDisplay(CancellationToken cancel){
+        async Task<string> Shell(string command){
+            cancel.ThrowIfCancellationRequested();
+            return await Command("-s",Serial,"shell",command);
+        }
+        async Task<string> Size(){
+            var info=await Shell("cmd display get-displays");
+            var match=Regex.Match(info,@"Display id 0:[^\n]*?real (\d+) x (\d+)");
+            return match.Success?match.Groups[1].Value+" × "+match.Groups[2].Value:"";
+        }
+        string wanted=$"{screen.Width} × {screen.Height}";
+        // The TV framework limits the natural width of its UI. On wide displays
+        // use the short edge as the natural width, then rotate to landscape.
+        bool rotate=screen.Width>1920 && screen.Width>screen.Height;
+        var geometry=rotate
+            ? $"wm size {screen.Height}x{screen.Width}; wm density {screen.Density}; wm user-rotation lock 1; wm fixed-to-user-rotation enabled"
+            : "wm fixed-to-user-rotation default; wm user-rotation free; wm size reset; wm density reset";
+        await Shell(geometry);
+        var mode=await Shell("cmd display get-active-display-mode-at-start 0");
+        var boot=Regex.Match(mode,@"Boot display mode: (\d+ \d+ [0-9.]+)");
+        string rate=screen.Hz+".0";
+        await Shell($"settings put system peak_refresh_rate {rate}; settings put system min_refresh_rate {rate}");
+        if(boot.Success)await Shell("cmd display set-user-preferred-display-mode "+boot.Groups[1].Value+" 0");
+        for(int i=0;i<5;i++){
+            await Task.Delay(350,cancel);
+            var current=await Size();
+            if(current==wanted)break;
+            if(i==4&&current.Length>0)ActualSize=current;
+        }
+        Log($"Display: {ActualSize??wanted}, requested {screen.Hz} Hz");
     }
     public async Task Boot(CancellationToken cancel){
         if(!Ready)throw new FileNotFoundException("Android TV 34 x86 / Emulator / platform-tools / scrcpy");
@@ -140,6 +194,7 @@ public sealed class Engine {
                 if(deviceName=="AOSP TV on x86")
                     await Command("-s",Serial,"shell","settings put global device_name 'Android PC'");
                 cancel.ThrowIfCancellationRequested();
+                if(!Booted)await ApplyDisplay(cancel);
                 Booted=true;ShowTV();return;
             }
         }
@@ -148,8 +203,9 @@ public sealed class Engine {
     public void ShowTV(){
         if(Visible||!Running||!OwnsDevice||!Booted)return;
         var o=Config;
-        var args=new List<string>{"-s",Serial,"--window-title=Android PC","--no-audio","--no-clipboard-autosync","--mouse-bind=bhss:++++","--shortcut-mod=lalt","--max-fps="+o.Fps,
+        var args=new List<string>{"-s",Serial,"--window-title=Android PC","--no-audio","--no-clipboard-autosync","--mouse-bind=bhss:++++","--shortcut-mod=lalt",
             "--keyboard="+(o.HidKeyboard?"uhid":"sdk"),"--mouse="+(o.HidMouse?"uhid":"sdk"),"--gamepad="+(o.Gamepad?"uhid":"disabled")};
+        if(o.Fps>0)args.Add("--max-fps="+o.Fps);
         if(o.Fullscreen)args.Add("--fullscreen");
         Display=Launch(Mirror,args);
     }

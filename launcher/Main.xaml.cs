@@ -114,6 +114,8 @@ public partial class Shell : Window {
         Shutdown.Visibility=engine.Running||busy?Visibility.Visible:Visibility.Collapsed;
         Shutdown.IsEnabled=!stopping;
         Hint.Text=error??(need&&!hot?L("Ctrl + M занято","Ctrl + M unavailable"):changed&&engine.Running?L("Перезапустите ТВ для применения","Restart TV to apply changes"):busy?L("Первый запуск занимает несколько минут","First boot can take several minutes"):L("Ctrl + M   Переключить окно","Ctrl + M   Switch windows"));
+        if(error==null&&!busy&&engine.Running&&!changed&&engine.ActualSize!=null)
+            Hint.Text=L("Android применил ","Android applied ")+engine.ActualSize;
     }
     async void PlayClick(object sender,RoutedEventArgs e){
         if(busy||stopping)return;
