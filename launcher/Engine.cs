@@ -4,6 +4,8 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace AndroidPC;
 
@@ -132,6 +134,42 @@ public sealed class Engine {
         File.WriteAllLines(file+".new",lines);
         File.Replace(file+".new",file,file+".bak");
     }
+    // sys.boot_completed can precede the first composited TV frame. Sample a
+    // thumbnail in memory only. No screenshots are stored or sent off-device.
+    async Task<bool> HasPicture(CancellationToken cancel){
+        var info=new ProcessStartInfo(Adb){
+            UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,
+            ArgumentList={"-s",Serial,"exec-out","screencap","-p"}
+        };
+        using var p=Process.Start(info)!;
+        using var png=new MemoryStream();
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        timeout.CancelAfter(6000);
+        try{
+            await p.StandardOutput.BaseStream.CopyToAsync(png,timeout.Token);
+            await p.WaitForExitAsync(timeout.Token);
+            if(p.ExitCode!=0||png.Length==0)return false;
+            png.Position=0;
+            var frame=new BitmapImage();
+            frame.BeginInit();
+            frame.CacheOption=BitmapCacheOption.OnLoad;
+            frame.DecodePixelWidth=64;
+            frame.StreamSource=png;
+            frame.EndInit();
+            var gray=new FormatConvertedBitmap(frame,PixelFormats.Gray8,null,0);
+            var pixels=new byte[gray.PixelWidth*gray.PixelHeight];
+            gray.CopyPixels(pixels,gray.PixelWidth,0);
+            return pixels.Any(v=>v>16);
+        }catch(OperationCanceledException){
+            if(!p.HasExited)p.Kill();
+            cancel.ThrowIfCancellationRequested();
+            return false;
+        }catch(Exception ex) when(ex is IOException or FormatException or NotSupportedException){
+            Log("Frame probe: "+ex.Message);
+            return false;
+        }
+    }
+    const string ResetGeometry="wm user-rotation lock 0; wm size reset; wm density reset; wm fixed-to-user-rotation default; wm user-rotation free";
     async Task ApplyDisplay(CancellationToken cancel){
         async Task<string> Shell(string command){
             cancel.ThrowIfCancellationRequested();
@@ -146,22 +184,37 @@ public sealed class Engine {
         // The TV framework limits the natural width of its UI. On wide displays
         // use the short edge as the natural width, then rotate to landscape.
         bool rotate=screen.Width>1920 && screen.Width>screen.Height;
-        var geometry=rotate
-            ? $"wm size {screen.Height}x{screen.Width}; wm density {screen.Density}; wm user-rotation lock 1; wm fixed-to-user-rotation enabled"
-            : "wm fixed-to-user-rotation default; wm user-rotation free; wm size reset; wm density reset";
-        await Shell(geometry);
+        // Android persists the rotated override across cold boots. Rebuild
+        // the landscape surface before reapplying it, even at the same size.
+        const string reset=ResetGeometry+"; wm user-rotation lock 0; wm fixed-to-user-rotation enabled";
+        await Shell("input keyevent WAKEUP; "+reset);
+        if(rotate){
+            for(int i=0;i<10;i++){
+                await Task.Delay(1000,cancel);
+                if(await HasPicture(cancel))break;
+            }
+            await Shell($"wm size {screen.Height}x{screen.Width}; wm density {screen.Density}; wm user-rotation lock 1");
+        }else await Shell("wm fixed-to-user-rotation default; wm user-rotation free");
         var mode=await Shell("cmd display get-active-display-mode-at-start 0");
         var boot=Regex.Match(mode,@"Boot display mode: (\d+ \d+ [0-9.]+)");
         string rate=screen.Hz+".0";
         await Shell($"settings put system peak_refresh_rate {rate}; settings put system min_refresh_rate {rate}");
         if(boot.Success)await Shell("cmd display set-user-preferred-display-mode "+boot.Groups[1].Value+" 0");
-        for(int i=0;i<5;i++){
-            await Task.Delay(350,cancel);
+        for(int i=0;i<15;i++){
+            await Task.Delay(1000,cancel);
+            if(i==8 && rotate){
+                Log("Blank display, retrying with Android TV default geometry");
+                await Shell(reset);
+                continue;
+            }
+            if(!await HasPicture(cancel))continue;
             var current=await Size();
-            if(current==wanted)break;
-            if(i==4&&current.Length>0)ActualSize=current;
+            if(current!=wanted && i<4)continue;
+            ActualSize=current.Length>0&&current!=wanted?current:null;
+            Log($"Display ready: {current}, requested {screen.Hz} Hz");
+            return;
         }
-        Log($"Display: {ActualSize??wanted}, requested {screen.Hz} Hz");
+        throw new TimeoutException(Config.English?"No picture yet. Try opening TV again.":"Нет изображения. Попробуйте открыть ТВ ещё раз.");
     }
     public async Task Boot(CancellationToken cancel){
         if(!Ready)throw new FileNotFoundException("Android TV 34 x86 / Emulator / platform-tools / scrcpy");
@@ -195,6 +248,7 @@ public sealed class Engine {
                     await Command("-s",Serial,"shell","settings put global device_name 'Android PC'");
                 cancel.ThrowIfCancellationRequested();
                 if(!Booted)await ApplyDisplay(cancel);
+                cancel.ThrowIfCancellationRequested();
                 Booted=true;ShowTV();return;
             }
         }
@@ -216,7 +270,19 @@ public sealed class Engine {
         if(Visible)Display!.CloseMainWindow();
         if(Running){
             for(int i=0;i<6&&Running;i++){
-                if(await IsOurs()){await Command("-s",Serial,"emu","kill");break;}
+                if(await IsOurs()){
+                    if(Visible)await Task.WhenAny(Display!.WaitForExitAsync(),Task.Delay(2000));
+                    if(await Command("-s",Serial,"shell","getprop","sys.boot_completed")=="1"){
+                        await Command("-s",Serial,"shell",ResetGeometry+"; sync");
+                        if(!Config.QuickBoot||Config.Microphone){
+                            Log("Requesting Android power off");
+                            await Command("-s",Serial,"shell","reboot","-p");
+                            await Task.WhenAny(Machine!.WaitForExitAsync(),Task.Delay(12000));
+                        }
+                    }
+                    if(Running&&await IsOurs())await Command("-s",Serial,"emu","kill");
+                    break;
+                }
                 await Task.Delay(750);
             }
             if(Running)await Task.WhenAny(Machine!.WaitForExitAsync(),Task.Delay(15000));

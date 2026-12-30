@@ -28,6 +28,8 @@ To open TV directly, use `& ".\Android PC.exe" --start`. To rebuild after editin
 
 Android PC requests the monitor refresh rate for an uncapped session. On wide screens it can rotate the virtual display to avoid the Android TV interface's default width restriction. If Android returns a different size, the launcher shows the actual size. Available modes depend on the emulator, graphics hardware and video encoder. Refresh rate is not a guarantee of game or stream FPS.
 
+At startup the launcher resets any saved rotation and checks for a visible frame before opening the TV window. This check uses a temporary screenshot in memory on your PC. It never saves or uploads the image. If a wide display stays black, Android PC retries with Android TV's default dimensions for that session. Your saved resolution stays unchanged.
+
 | Action | Input |
 | --- | --- |
 | Show launcher / return to TV | Ctrl + M while one of the two windows is active |
